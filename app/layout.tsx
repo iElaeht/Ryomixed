@@ -3,8 +3,10 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/providers/ThemeProvider";
 import { ToastProvider } from "@/components/providers/ToastProvider";
+import { CookieConsentProvider } from "@/components/providers/CookieConsentProvider";
+import { CookieBanner } from "@/components/ui/CookieBanner";
+import { CookiePreferencesModal } from "@/components/ui/CookiePreferencesModal";
 import { ScrollToTop } from "@/components/ui/ScrollToTop";
-import {CookieBanner} from "@/components/ui/CookieBanner";
 import { DEFAULT_THEME, THEME_STORAGE_KEY } from "@/config/themes";
 import { ScrollResetOnReload } from "@/components/providers/ScrollResetOnReload";
 
@@ -53,12 +55,15 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="min-h-full flex flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
-        <ThemeProvider>
-          <ScrollToTop />
-          <CookieBanner />
-          <ScrollResetOnReload/>
-          <ToastProvider>{children}</ToastProvider>
-        </ThemeProvider>
+        <CookieConsentProvider>
+          <ThemeProvider>
+            <ScrollToTop />
+            <CookieBanner />
+            <CookiePreferencesModal />
+            <ScrollResetOnReload/>
+            <ToastProvider>{children}</ToastProvider>
+          </ThemeProvider>
+        </CookieConsentProvider>
       </body>
     </html>
   );

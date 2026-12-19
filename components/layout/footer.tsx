@@ -8,7 +8,9 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Settings,
 } from "lucide-react";
+import { useCookieConsent } from "@/components/providers/CookieConsentProvider";
 
 const PLATFORMS = [
   { name: "TikTok (Disponible)", active: true },
@@ -18,6 +20,7 @@ const PLATFORMS = [
 
 const Footer: React.FC = () => {
   const currentYear = new Date().getFullYear();
+  const { openPreferences } = useCookieConsent();
   const infinitePlatforms = [...PLATFORMS, ...PLATFORMS];
 
   return (
@@ -117,6 +120,14 @@ const Footer: React.FC = () => {
               El contenido se procesa vía stream directo. No almacenamos
               archivos en nuestros servidores.
             </p>
+            <button
+              type="button"
+              onClick={openPreferences}
+              className="mt-2 text-[11px] font-medium underline underline-offset-2 hover:text-[var(--text-primary)] transition-colors cursor-pointer flex items-center gap-1 lg:justify-start"
+            >
+              <Settings className="w-3 h-3 shrink-0" />
+              Configurar cookies
+            </button>
           </div>
         </div>
 

@@ -19,6 +19,7 @@ export const AppLoadingSkeleton: React.FC = () => {
   return (
     <div
       aria-label="Cargando aplicación"
+      aria-busy="true"
       className="w-full max-w-4xl mx-auto px-4 pt-12 md:pt-16 pb-20 flex flex-col items-center text-center"
     >
       {/* Badge superior */}
@@ -54,6 +55,7 @@ export const TiktokResultSkeleton: React.FC<TiktokResultSkeletonProps> = ({
   return (
     <div
       aria-label="Cargando resultado de TikTok"
+      aria-busy="true"
       className="w-full max-w-4xl mx-auto rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-xl p-5 sm:p-7 shadow-xl text-left"
     >
       <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">

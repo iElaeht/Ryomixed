@@ -47,6 +47,7 @@ export default function Home() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastSubmittedUrlRef = useRef<string | null>(null);
   const resultsSectionRef = useRef<HTMLDivElement | null>(null);
+  const requestIdRef = useRef(0);
 
   const scrollToResults = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -121,6 +122,10 @@ export default function Home() {
         return;
       }
 
+      // Identificador de esta petición para detectar carreras y descartar
+      // resultados de búsquedas ya obsoletas.
+      const requestId = ++requestIdRef.current;
+
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -184,22 +189,29 @@ export default function Home() {
           responseData.data &&
           validation.platform === "tiktok"
         ) {
-          setMediaData({
-            ...responseData.data,
-            platform: "tiktok",
-          });
-          scrollToResults();
-          showToast({
-            title: "Contenido listo",
-            description: "El archivo se cargó correctamente.",
-            variant: "success",
-          });
+          // Solo aplicar si esta petición sigue siendo la más reciente.
+          if (requestId === requestIdRef.current) {
+            setMediaData({
+              ...responseData.data,
+              platform: "tiktok",
+            });
+            scrollToResults();
+            showToast({
+              title: "Contenido listo",
+              description: "El archivo se cargó correctamente.",
+              variant: "success",
+            });
+          }
         } else {
           throw new Error(
             responseData.message || "No se encontró contenido disponible."
           );
         }
       } catch (error: unknown) {
+        // No mostrar toast de error si la búsqueda fue cancelada por una nueva.
+        if (requestId !== requestIdRef.current) {
+          return;
+        }
         const isAbortOrTimeout =
           error instanceof DOMException && error.name === "AbortError";
         const isNetworkError =
