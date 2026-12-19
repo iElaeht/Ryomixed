@@ -36,6 +36,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
 }) => {
   const [progress, setProgress] = useState(0);
   const [messageIndex, setMessageIndex] = useState(0);
+  const [prevLoading, setPrevLoading] = useState<boolean | undefined>(undefined);
 
   const safeMessages = useMemo(() => {
     if (statusMessages && statusMessages.length > 0) {
@@ -44,12 +45,18 @@ export const SearchBar: React.FC<SearchBarProps> = ({
     return SEARCH_STATUS_BY_PLATFORM.default;
   }, [statusMessages]);
 
+  // Reset progress when loading stops (render phase, not inside an effect)
+  if (!loading && prevLoading) {
+    setProgress(0);
+    setMessageIndex(0);
+    setPrevLoading(false);
+  }
+  if (loading && prevLoading !== true) {
+    setPrevLoading(true);
+  }
+
   useEffect(() => {
-    if (!loading) {
-      setProgress(0);
-      setMessageIndex(0);
-      return;
-    }
+    if (!loading) return;
 
     const duration = Math.max(1000, progressDurationMs);
     const startTime = performance.now();
@@ -98,6 +105,10 @@ export const SearchBar: React.FC<SearchBarProps> = ({
         className="w-full flex flex-col items-center gap-5"
       >
         <div className="w-full flex items-center bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus-within:border-[var(--accent)] rounded-2xl p-1.5 shadow-lg transition-colors">
+          <div className="pl-3.5 sm:pl-4 flex items-center justify-center text-[var(--text-muted)] shrink-0 pointer-events-none">
+            <Search className="w-4 h-4" />
+          </div>
+
           <input
             type="text"
             value={value}
@@ -106,7 +117,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
             disabled={loading}
             onChange={(e) => onChange(e.target.value)}
             aria-label="Enlace multimedia"
-            className="flex-1 min-w-0 bg-transparent border-none focus:ring-0 text-[var(--text-primary)] py-3.5 px-4 sm:px-5 outline-none text-sm sm:text-base placeholder:text-[var(--text-muted)] font-medium disabled:opacity-70"
+            className="flex-1 min-w-0 bg-transparent border-none focus:ring-0 text-[var(--text-primary)] py-3.5 px-3 sm:px-3.5 outline-none text-sm sm:text-base placeholder:text-[var(--text-muted)] font-medium disabled:opacity-70"
           />
 
           <div className="flex items-center gap-1.5 pr-1 shrink-0">
@@ -127,13 +138,11 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                 if (!loading) onPaste();
               }}
               disabled={loading}
+              title="Pegar enlace"
               aria-label="Pegar enlace desde el portapapeles"
-              className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] hover:border-[var(--accent-secondary)]/50 text-[var(--accent-secondary)] border border-[var(--border-subtle)] transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="flex items-center justify-center p-2.5 rounded-xl bg-[var(--bg-elevated)] hover:border-[var(--accent-secondary)]/50 text-[var(--accent-secondary)] border border-[var(--border-subtle)] transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <ClipboardPaste className="w-4 h-4 shrink-0" />
-              <span className="text-[11px] font-bold uppercase tracking-wider hidden sm:inline">
-                Pegar
-              </span>
             </button>
           </div>
         </div>

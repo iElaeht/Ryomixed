@@ -47,11 +47,20 @@ const GitHubMark: React.FC<{ className?: string }> = ({
 export default function AboutModal({ isOpen, onClose }: AboutModalProps) {
   const { showToast } = useToast();
   const [copiedDiscord, setCopiedDiscord] = useState(false);
+  const [wasOpen, setWasOpen] = useState(false);
+
+  // Reset copiedDiscord when modal closes (render phase, not inside an effect)
+  if (!isOpen && wasOpen) {
+    setWasOpen(false);
+    setCopiedDiscord(false);
+  }
+  if (isOpen && !wasOpen) {
+    setWasOpen(true);
+  }
 
   useEffect(() => {
     if (!isOpen) {
       document.body.style.overflow = "";
-      setCopiedDiscord(false);
       return;
     }
 

@@ -46,6 +46,16 @@ export default function Home() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const lastSubmittedUrlRef = useRef<string | null>(null);
+  const resultsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToResults = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      resultsSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }, []);
 
   useEffect(() => {
     if (IS_DEV_MODE) return;
@@ -122,6 +132,7 @@ export default function Home() {
 
       setLoading(true);
       setMediaData(null);
+      scrollToResults();
 
       try {
         const response = await fetch(
@@ -135,6 +146,23 @@ export default function Home() {
         );
 
         const rawBody = await response.text();
+
+        if (!response.ok) {
+          let serverMessage =
+            "El servidor no pudo procesar el enlace en este momento.";
+          if (rawBody.trim()) {
+            try {
+              const parsed = JSON.parse(rawBody);
+              if (parsed && typeof parsed.message === "string") {
+                serverMessage = parsed.message;
+              }
+            } catch {
+              // Ignore malformed error body; use default message.
+            }
+          }
+          throw new Error(serverMessage);
+        }
+
         let responseData: {
           success?: boolean;
           message?: string;
@@ -151,22 +179,16 @@ export default function Home() {
           }
         }
 
-        if (!response.ok) {
-          throw new Error(
-            responseData.message ||
-              "El servidor no pudo procesar el enlace en este momento."
-          );
-        }
-
         if (
-        responseData.success &&
-        responseData.data &&
-        validation.platform === "tiktok"
-      ) {
-        setMediaData({
-          ...responseData.data,
-          platform: "tiktok",
-        });
+          responseData.success &&
+          responseData.data &&
+          validation.platform === "tiktok"
+        ) {
+          setMediaData({
+            ...responseData.data,
+            platform: "tiktok",
+          });
+          scrollToResults();
           showToast({
             title: "Contenido listo",
             description: "El archivo se cargó correctamente.",
@@ -211,7 +233,7 @@ export default function Home() {
         setLoading(false);
       }
     },
-    [apiBaseUrl, loading, showToast, url]
+    [apiBaseUrl, loading, scrollToResults, showToast, url]
   );
 
   const handlePasteClick = async () => {
@@ -280,7 +302,10 @@ export default function Home() {
               />
             </div>
 
-            <div className="w-full flex justify-center pb-12 transition-all duration-300">
+            <div
+              ref={resultsSectionRef}
+              className="w-full flex justify-center pb-12 scroll-mt-24 transition-all duration-300"
+            >
               {loading && <TiktokResultSkeleton />}
               {!loading && mediaData?.platform === "tiktok" && (
                 <div className="w-full">

@@ -17,6 +17,10 @@ const ALLOWED_HOSTS = [
 const HEAD_TIMEOUT_MS = 10000;
 const GET_TIMEOUT_MS = 25000;
 
+// Límite máximo de tamaño para archivos transmitidos por el proxy (500 MB).
+// Evita que un archivo muy grande agote la memoria del servidor o del cliente.
+const MAX_CONTENT_LENGTH_BYTES = 500 * 1024 * 1024;
+
 // Rate limit simple en memoria por IP (ventana de 60s)
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 45;
@@ -295,11 +299,36 @@ export async function GET(request: NextRequest) {
     const contentRange = upstream.headers.get("content-range");
     const acceptRanges = upstream.headers.get("accept-ranges");
 
-    headers.set("Content-Type", contentType);
-    headers.set("X-Content-Type-Options", "nosniff");
+    // Reject responses whose declared size exceeds the configured limit.
     if (contentLength) {
+      const length = Number(contentLength);
+      if (!Number.isNaN(length) && length > MAX_CONTENT_LENGTH_BYTES) {
+        await upstream.body?.cancel();
+        writeLog({
+          scope: "Proxy",
+          level: "warn",
+          message: "Archivo excede el límite de tamaño permitido",
+          meta: {
+            host: target.hostname,
+            contentLength: String(length),
+            limite: String(MAX_CONTENT_LENGTH_BYTES),
+          },
+        });
+
+        return NextResponse.json(
+          {
+            success: false,
+            message:
+              "El archivo es demasiado grande para ser transmitido por el proxy.",
+          },
+          { status: 413 }
+        );
+      }
       headers.set("Content-Length", contentLength);
     }
+
+    headers.set("Content-Type", contentType);
+    headers.set("X-Content-Type-Options", "nosniff");
     if (contentRange) {
       headers.set("Content-Range", contentRange);
     }

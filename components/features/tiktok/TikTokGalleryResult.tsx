@@ -76,6 +76,7 @@ export default function TikTokGalleryResult({ data }: TikTokGalleryResultProps) 
   const blobUrlsRef = useRef<string[]>([]);
   const thumbsTrackRef = useRef<HTMLDivElement>(null);
   const thumbRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const [prevImages, setPrevImages] = useState<string[] | null>(null);
 
   const fallbackId = useMemo(
     () => generateRandomId(7),
@@ -108,12 +109,6 @@ export default function TikTokGalleryResult({ data }: TikTokGalleryResultProps) 
 
   // Carga cada imagen una sola vez por búsqueda con concurrencia limitada y guarda su blob URL en memoria
   useEffect(() => {
-    setActiveTab("images");
-    setSelectedIndex(0);
-    setBrokenImages({});
-    setIsLightboxOpen(false);
-    setCachedImageUrls({});
-
     blobUrlsRef.current.forEach((url) => window.URL.revokeObjectURL(url));
     blobUrlsRef.current = [];
 
@@ -175,6 +170,17 @@ export default function TikTokGalleryResult({ data }: TikTokGalleryResultProps) 
     };
   }, [images]);
 
+  // Derive resets from image-list identity instead of setState inside an effect.
+  // When a new gallery lands, reset UI state here (render phase) and let the effect above only preload.
+  if (prevImages === null || prevImages.length !== images.length) {
+    setActiveTab("images");
+    setSelectedIndex(0);
+    setBrokenImages({});
+    setIsLightboxOpen(false);
+    setCachedImageUrls({});
+    setPrevImages(images);
+  }
+
   // Bloquea el scroll del body cuando el modal de imagen está abierto
   useEffect(() => {
     if (!isLightboxOpen) {
@@ -216,11 +222,10 @@ export default function TikTokGalleryResult({ data }: TikTokGalleryResultProps) 
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isLightboxOpen, images.length]);
 
+  // Animated progress is driven by the download handlers (which reset progress in their finally blocks).
+  // No setState here when !downloading to avoid setState-in-effect.
   useEffect(() => {
-    if (!downloading) {
-      setDownloadProgress(0);
-      return;
-    }
+    if (!downloading) return;
 
     const startTime = performance.now();
     let frameId: number;

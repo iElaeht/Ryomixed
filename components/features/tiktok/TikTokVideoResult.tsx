@@ -28,6 +28,7 @@ interface TikTokVideoResultProps {
 }
 
 const DOWNLOAD_PROGRESS_DURATION_MS = 8000;
+const SIZE_HEAD_TIMEOUT_MS = 6000;
 
 function generateRandomId(length = 7): string {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -88,10 +89,13 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
   const [imageError, setImageError] = useState(false);
 
   const resetTimerRef = useRef<number | null>(null);
+  const [prevCover, setPrevCover] = useState<string | null | undefined>(undefined);
 
-  useEffect(() => {
+  // Reset imageError when cover changes (render phase, not inside an effect)
+  if (prevCover !== data.cover && imageError) {
+    setPrevCover(data.cover);
     setImageError(false);
-  }, [data.cover]);
+  }
 
   useEffect(() => {
     return () => {
@@ -111,7 +115,7 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
   );
 
   const bestVideoUrl = useMemo(
-    () => data.hdUrl || data.playHd || data.downloadUrl || "",
+    () => data.hdUrl || data.downloadUrl || "",
     [data]
   );
 
@@ -144,20 +148,30 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
     initialKnownSize
   );
   const [checkingSize, setCheckingSize] = useState(false);
+  const [prevFileSizeSource, setPrevFileSizeSource] = useState<string | null>(
+    null
+  );
+
+  // Sync fileSizeLabel to initialKnownSize when source changes and no fetch is pending.
+  if (!checkingSize && prevFileSizeSource !== initialKnownSize) {
+    setPrevFileSizeSource(initialKnownSize);
+    setFileSizeLabel(initialKnownSize);
+  }
+
+  // Derive whether a HEAD check is needed: only when no known size and a URL exists.
+  const shouldCheckSize = !initialKnownSize && Boolean(currentFileUrl);
 
   useEffect(() => {
-    setFileSizeLabel(initialKnownSize);
-
-    if (initialKnownSize || !currentFileUrl) {
-      setCheckingSize(false);
-      return;
-    }
+    if (!shouldCheckSize) return;
 
     let cancelled = false;
     const controller = new AbortController();
-    setCheckingSize(true);
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, SIZE_HEAD_TIMEOUT_MS);
 
     const fetchContentLength = async () => {
+      setCheckingSize(true);
       try {
         const proxyHeadUrl = `/api/proxy?url=${encodeURIComponent(
           currentFileUrl
@@ -176,7 +190,9 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
           }
         }
       } catch {
-        // Fallback silencioso si no se puede leer HEAD
+        // Fallback silencioso si no se puede leer HEAD o vence el timeout
+      } finally {
+        window.clearTimeout(timeoutId);
       }
 
       if (!cancelled) {
@@ -188,16 +204,14 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
     fetchContentLength();
     return () => {
       cancelled = true;
+      window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [initialKnownSize, currentFileUrl]);
+  }, [shouldCheckSize, currentFileUrl]);
 
-  // Barra de progreso con tiempo mientras se descarga el archivo
+  // Barra de progreso con tiempo mientras se descarga el archivo.
   useEffect(() => {
-    if (!downloading) {
-      setDownloadProgress(0);
-      return;
-    }
+    if (!downloading) return;
 
     const startTime = performance.now();
     let frameId: number;
@@ -303,31 +317,48 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
   };
 
   return (
-    <div className="w-full bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-3xl p-4 sm:p-6 md:p-8 lg:p-10 shadow-xl grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center transition-colors">
+    <div className="relative overflow-hidden w-full bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] rounded-3xl p-4 sm:p-6 md:p-8 shadow-2xl grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch transition-colors">
+      {/* Brillo ambiental sutil para separar el card del fondo */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 -left-24 w-72 h-72 rounded-full opacity-20 blur-3xl"
+        style={{
+          background:
+            "radial-gradient(circle, var(--accent) 0%, transparent 70%)",
+        }}
+      />
+
       {/* Columna izquierda: Vista previa y metadata */}
-      <div className="lg:col-span-5 flex flex-col gap-5 justify-between h-full border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] pb-6 lg:pb-0 lg:pr-8">
-        <div className="space-y-2.5 text-left">
-          <div
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border"
-            style={{
-              color: "var(--accent)",
-              backgroundColor:
-                "color-mix(in srgb, var(--accent) 12%, transparent)",
-              borderColor:
-                "color-mix(in srgb, var(--accent) 28%, transparent)",
-            }}
-          >
-            <User className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">@{data.author || "creador"}</span>
+      <div className="relative z-10 lg:col-span-5 flex flex-col gap-5 justify-between border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] pb-6 lg:pb-0 lg:pr-8">
+        <div className="space-y-3.5 text-left">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1 min-w-0">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Autor:
+              </span>
+              <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[var(--text-primary)] min-w-0">
+                <User className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <span className="truncate">@{data.author || "creador"}</span>
+              </div>
+            </div>
+
+            <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0 pt-0.5">
+              TikTok
+            </span>
           </div>
 
-          <h2 className="text-sm sm:text-base md:text-lg font-bold text-[var(--text-primary)] leading-snug line-clamp-3">
-            {data.title || "Publicación de TikTok sin marca de agua"}
-          </h2>
+          <div className="space-y-1">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Descripción:
+            </span>
+            <h2 className="text-sm sm:text-base font-bold text-[var(--text-primary)] leading-snug line-clamp-3">
+              {data.title || "Publicación de TikTok sin marca de agua"}
+            </h2>
+          </div>
         </div>
 
         {/* Miniatura 9:16 responsiva */}
-        <div className="relative w-40 sm:w-48 md:w-52 mx-auto aspect-[9/16] rounded-2xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-lg flex items-center justify-center">
+        <div className="relative w-40 sm:w-44 md:w-48 mx-auto aspect-[9/16] rounded-2xl overflow-hidden bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-lg flex items-center justify-center">
           {data.cover && !imageError ? (
             <img
               src={data.cover}
@@ -347,25 +378,18 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
       </div>
 
       {/* Columna derecha: Selector de formato, ficha técnica y descarga */}
-      <div className="lg:col-span-7 flex flex-col justify-between gap-6 h-full">
+      <div className="relative z-10 lg:col-span-7 flex flex-col justify-between gap-6">
         {/* Pestañas Video / Audio */}
-        <div className="grid grid-cols-2 gap-1.5 bg-[var(--bg-elevated)] p-1.5 rounded-2xl border border-[var(--border-subtle)]">
+        <div className="relative grid grid-cols-2 border-b border-[var(--border-subtle)]/70">
           <button
             type="button"
             disabled={downloading}
             onClick={() => setActiveTab("video")}
-            style={
+            aria-pressed={activeTab === "video"}
+            className={`flex items-center justify-center gap-2 pb-3 pt-1 px-2 text-xs transition-colors cursor-pointer disabled:opacity-60 ${
               activeTab === "video"
-                ? {
-                    background:
-                      "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl font-semibold text-xs transition-all cursor-pointer disabled:opacity-60 ${
-              activeTab === "video"
-                ? "text-white shadow-md"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                ? "text-[var(--text-primary)] font-semibold"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] font-medium"
             }`}
           >
             <Video className="w-4 h-4 shrink-0" />
@@ -376,74 +400,97 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
             type="button"
             disabled={downloading}
             onClick={() => setActiveTab("audio")}
-            style={
+            aria-pressed={activeTab === "audio"}
+            className={`flex items-center justify-center gap-2 pb-3 pt-1 px-2 text-xs transition-colors cursor-pointer disabled:opacity-60 ${
               activeTab === "audio"
-                ? {
-                    background:
-                      "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
-                  }
-                : undefined
-            }
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl font-semibold text-xs transition-all cursor-pointer disabled:opacity-60 ${
-              activeTab === "audio"
-                ? "text-white shadow-md"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                ? "text-[var(--text-primary)] font-semibold"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] font-medium"
             }`}
           >
             <Music className="w-4 h-4 shrink-0" />
             <span>Audio (MP3)</span>
           </button>
+
+          {/* Indicador subrayado deslizante */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-0 w-1/2 px-3 transition-transform duration-300 ease-out"
+            style={{
+              transform:
+                activeTab === "video" ? "translateX(0%)" : "translateX(100%)",
+            }}
+          >
+            <span
+              className="block h-0.5 w-full rounded-full"
+              style={{
+                background:
+                  "linear-gradient(90deg, var(--accent), var(--accent-secondary))",
+              }}
+            />
+          </span>
         </div>
 
         {/* Especificaciones */}
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 text-[var(--accent-secondary)] text-xs font-semibold tracking-wide">
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>Especificaciones del archivo</span>
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[var(--accent-secondary)] text-xs font-semibold tracking-wide">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Especificaciones del archivo</span>
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {activeTab === "video" ? "Sin marca de agua" : "Pista original"}
+            </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
+            <div className="bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
               <span className="text-[11px] text-[var(--text-muted)] font-medium">
                 Formato
               </span>
-              <span className="text-xs sm:text-sm font-bold text-[var(--accent-secondary)]">
+              <span className="text-xs sm:text-sm font-bold text-[var(--accent-secondary)] tabular-nums">
                 {activeTab === "video" ? "MP4" : "MP3"}
               </span>
             </div>
 
-            <div className="bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
+            <div className="bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
               <span className="text-[11px] text-[var(--text-muted)] font-medium">
                 Calidad
               </span>
-              <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate max-w-full">
+              <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)] truncate max-w-full">
                 {activeTab === "video" ? "Máxima HD" : "Máxima audio"}
               </span>
             </div>
 
-            <div className="bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
+            <div className="bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
               <span className="text-[11px] text-[var(--text-muted)] font-medium inline-flex items-center gap-1">
                 <Clock className="w-3 h-3 shrink-0" />
                 <span>Duración</span>
               </span>
-              <span className="text-xs sm:text-sm font-bold text-[var(--accent)]">
+              <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)] tabular-nums">
                 {formatDuration()}
               </span>
             </div>
 
-            <div className="bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
+            <div className="bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1">
               <span className="text-[11px] text-[var(--text-muted)] font-medium inline-flex items-center gap-1">
                 <HardDrive className="w-3 h-3 shrink-0" />
                 <span>Peso</span>
               </span>
-              <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate max-w-full">
-                {checkingSize ? "..." : fileSizeLabel || "Variable"}
-              </span>
+              {checkingSize ? (
+                <span
+                  aria-label="Calculando peso"
+                  className="h-4 w-12 rounded-md bg-[var(--bg-surface)]/90 animate-pulse my-0.5"
+                />
+              ) : (
+                <span className="text-xs sm:text-sm font-semibold text-[var(--text-primary)] truncate max-w-full tabular-nums">
+                  {fileSizeLabel || "Al descargar"}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Nombre estimado */}
-          <div className="bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
+          <div className="bg-[var(--bg-elevated)]/80 border border-[var(--border-subtle)] rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <span
                 className="p-2.5 rounded-xl border shrink-0"
@@ -467,61 +514,72 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
               </div>
             </div>
 
-            <Zap className="w-4 h-4 text-[var(--accent-secondary)] shrink-0" />
+            <span
+              title="Nombre generado automáticamente"
+              className="shrink-0 inline-flex"
+            >
+              <Zap className="w-4 h-4 text-[var(--accent-secondary)] opacity-85" />
+            </span>
           </div>
         </div>
 
         {/* Botón de descarga con progressbar y tiempo */}
-        <button
-          type="button"
-          onClick={handleDirectDownload}
-          disabled={downloading}
-          style={
-            downloading
-              ? undefined
-              : {
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={handleDirectDownload}
+            disabled={downloading}
+            style={
+              downloading
+                ? undefined
+                : {
+                    background:
+                      "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
+                  }
+            }
+            className={`relative overflow-hidden w-full py-3.5 sm:py-4 px-6 rounded-2xl font-bold text-xs sm:text-sm transition-all duration-300 shadow-lg flex items-center justify-center ${
+              downloading
+                ? "bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-wait"
+                : "text-white tracking-wide hover:opacity-95 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
+            }`}
+          >
+            {downloading && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 transition-[width] duration-75 ease-linear opacity-35"
+                style={{
+                  width: `${downloadProgress}%`,
                   background:
-                    "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
-                }
-          }
-          className={`relative overflow-hidden w-full py-3.5 sm:py-4 px-6 rounded-2xl font-bold text-xs sm:text-sm transition-all duration-300 shadow-lg flex items-center justify-center ${
-            downloading
-              ? "bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-wait"
-              : "text-white tracking-wide hover:opacity-95 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
-          }`}
-        >
-          {downloading && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-y-0 left-0 transition-[width] duration-75 ease-linear opacity-35"
-              style={{
-                width: `${downloadProgress}%`,
-                background:
-                  "linear-gradient(90deg, var(--accent), var(--accent-secondary))",
-              }}
-            />
-          )}
+                    "linear-gradient(90deg, var(--accent), var(--accent-secondary))",
+                }}
+              />
+            )}
 
-          {downloading ? (
-            <span className="relative z-10 flex items-center justify-between w-full gap-3">
-              <span className="truncate font-semibold">
-                Descargando {activeTab === "video" ? "video" : "audio"}...
+            {downloading ? (
+              <span className="relative z-10 flex items-center justify-between w-full gap-3">
+                <span className="truncate font-semibold">
+                  Descargando {activeTab === "video" ? "video" : "audio"}...
+                </span>
+                <span className="font-mono text-xs font-bold text-[var(--accent-secondary)] shrink-0 tabular-nums">
+                  ~{remainingSeconds}s
+                </span>
               </span>
-              <span className="font-mono text-xs font-bold text-[var(--accent-secondary)] shrink-0">
-                ~{remainingSeconds}s
+            ) : (
+              <span className="relative z-10 flex items-center justify-center gap-2.5">
+                <Download className="w-4 h-4 shrink-0" />
+                <span>
+                  {activeTab === "video"
+                    ? "Descargar video MP4"
+                    : "Descargar audio MP3"}
+                </span>
               </span>
-            </span>
-          ) : (
-            <span className="relative z-10 flex items-center justify-center gap-2.5">
-              <Download className="w-4 h-4 shrink-0" />
-              <span>
-                {activeTab === "video"
-                  ? "Descargar video MP4"
-                  : "Descargar audio MP3"}
-              </span>
-            </span>
-          )}
-        </button>
+            )}
+          </button>
+
+          <p className="text-[11px] text-[var(--text-muted)] text-center">
+            Procesamiento directo vía proxy · Sin marca de agua
+          </p>
+        </div>
       </div>
     </div>
   );

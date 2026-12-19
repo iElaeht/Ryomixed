@@ -15,6 +15,32 @@ const ALLOWED_TIKTOK_HOSTS = new Set([
   "vt.tiktok.com",
 ]);
 
+// Hosts permitted for media URLs returned by the upstream (tikwm.com).
+// Prevents open redirect / SSRF if the external API ever returns a URL
+// pointing to an unexpected host.
+const ALLOWED_MEDIA_HOSTS = new Set([
+  "tikwm.com",
+  "tiktokcdn.com",
+  "tiktokcdn-us.com",
+  "tiktokcdn-eu.com",
+  "tiktokv.com",
+  "muscdn.com",
+  "musical.ly",
+]);
+
+function isAllowedMediaHost(urlString: string | null): boolean {
+  if (!urlString) return false;
+  try {
+    const hostname = new URL(urlString).hostname.toLowerCase();
+    if (ALLOWED_MEDIA_HOSTS.has(hostname)) return true;
+    return [...ALLOWED_MEDIA_HOSTS].some(
+      (allowed) => hostname.endsWith(`.${allowed}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 // Rate limit simple en memoria por IP (ventana de 60s)
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_WINDOW = 25;
@@ -22,6 +48,44 @@ const ipHits = new Map<string, { count: number; resetAt: number }>();
 
 // Deduplicación de peticiones idénticas en vuelo
 const inFlightRequests = new Map<string, Promise<Response>>();
+
+// Caché corta en memoria para respuestas exitosas normalizadas (TTL acotado).
+// Evita golpear tikwm.com en peticiones repetidas del mismo enlace dentro del TTL.
+// Límite máximo de entradas con evicción simple (FIFO) para no crecer sin bound.
+// NOTA: esta caché vive en memoria del proceso Node. En despliegues serverless
+// multi-instancia (p. ej. Vercel) no se comparte entre instancias y se reinicia
+// en cada cold start. No se introduce Redis/DB en este lote.
+const CACHE_TTL_MS = 90_000; // 90 s
+const CACHE_MAX_ENTRIES = 500;
+interface CacheEntry {
+  response: NextResponse;
+  expiresAt: number;
+}
+const extractionCache = new Map<string, CacheEntry>();
+
+function cacheGet(key: string): NextResponse | undefined {
+  const entry = extractionCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() > entry.expiresAt) {
+    extractionCache.delete(key);
+    return undefined;
+  }
+  // entry.response es NextResponse; clone() devuelve NextResponse en tiempo de ejecución.
+  // Forzar cast para satisfacer a TypeScript (Response.clone() tipado como Response).
+  return entry.response.clone() as NextResponse;
+}
+
+function cacheSet(key: string, response: NextResponse): void {
+  if (extractionCache.size >= CACHE_MAX_ENTRIES) {
+    // Evicción simple: eliminar la primera entrada insertada (FIFO).
+    const firstKey = extractionCache.keys().next().value;
+    if (firstKey !== undefined) extractionCache.delete(firstKey);
+  }
+  extractionCache.set(key, {
+    response: response.clone() as NextResponse,
+    expiresAt: Date.now() + CACHE_TTL_MS,
+  });
+}
 
 interface TikWmPayload {
   code?: number;
@@ -168,41 +232,89 @@ async function processTikTokExtraction(
     ? `${TIKWM_BASE_URL}/api/?url=${encodeURIComponent(cleanUrl)}`
     : `${TIKWM_BASE_URL}/api/?url=${encodeURIComponent(cleanUrl)}&hd=1`;
 
-  let apiResponse: Response;
-  try {
-    apiResponse = await fetch(endpoint, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        Accept: "application/json, text/plain, */*",
-      },
-      cache: "no-store",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch (error) {
-    const isTimeout =
-      error instanceof Error &&
-      (error.name === "TimeoutError" || error.name === "AbortError");
+  const RETRY_BACKOFF_MS = 400;
 
-    writeLog({
-      scope: "TikTok",
-      level: "error",
-      message: isTimeout
-        ? "Tiempo de espera agotado al consultar API externa"
-        : "Error de red al consultar API externa",
-      meta: {
-        url: cleanUrl,
-        detalle: error instanceof Error ? error.message : "Error desconocido",
-      },
-    });
+  let attempt = 0;
+  const maxAttempts = 2; // 1 intento + 1 reintento
 
+  let apiResponse: Response | null = null;
+
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    try {
+      apiResponse = await fetch(endpoint, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+          Accept: "application/json, text/plain, */*",
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      // No reintentar en 429 (rate limit del upstream) ni en 4xx cliente.
+      if (apiResponse.status === 429 || (apiResponse.status >= 400 && apiResponse.status < 500)) {
+        break;
+      }
+
+      // Si la respuesta es exitosa o un 5xx que ya agotó reintentos, salir del bucle.
+      if (apiResponse.ok || attempt >= maxAttempts) {
+        break;
+      }
+
+      // 5xx transitorio: esperar backoff y reintentar.
+      writeLog({
+        scope: "TikTok",
+        level: "warn",
+        message: "Upstream respondió 5xx, reintentando",
+        meta: { url: cleanUrl, intento: String(attempt), status: String(apiResponse.status) },
+      });
+      const { promise: delayPromise, resolve: resolveDelay } = Promise.withResolvers<void>();
+      setTimeout(() => resolveDelay(), RETRY_BACKOFF_MS);
+      await delayPromise;
+    } catch (error) {
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError");
+
+      writeLog({
+        scope: "TikTok",
+        level: "warn",
+        message: isTimeout
+          ? "Tiempo de espera agotado al consultar API externa"
+          : "Error de red al consultar API externa",
+        meta: {
+          url: cleanUrl,
+          intento: String(attempt),
+          detalle: error instanceof Error ? error.message : "Error desconocido",
+        },
+      });
+
+      if (attempt >= maxAttempts) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: isTimeout
+              ? "La consulta tardó demasiado. Intenta nuevamente en unos segundos."
+              : "Error de conexión al procesar el enlace de TikTok.",
+          },
+          { status: isTimeout ? 504 : 502 }
+        );
+      }
+
+      const { promise: delayPromise, resolve: resolveDelay } = Promise.withResolvers<void>();
+      setTimeout(() => resolveDelay(), RETRY_BACKOFF_MS);
+      await delayPromise;
+    }
+  }
+
+  // Si salió del bucle por 429/4xx sin apiResponse válida (error de red persistente), usar lastStatus.
+  if (!apiResponse) {
     return NextResponse.json(
       {
         success: false,
-        message: isTimeout
-          ? "La consulta tardó demasiado. Intenta nuevamente en unos segundos."
-          : "Error de conexión al procesar el enlace de TikTok.",
+        message: "Error de conexión al procesar el enlace de TikTok.",
       },
-      { status: isTimeout ? 504 : 502 }
+      { status: 502 }
     );
   }
 
@@ -297,7 +409,7 @@ async function processTikTokExtraction(
       new Set(
         media.images
           .map((img) => formatTikWmUrl(img))
-          .filter((img): img is string => Boolean(img))
+          .filter((img): img is string => Boolean(img) && isAllowedMediaHost(img))
       )
     );
 
@@ -311,6 +423,10 @@ async function processTikTokExtraction(
         { status: 404 }
       );
     }
+
+    const safeAudioUrl = formattedAudioUrl && isAllowedMediaHost(formattedAudioUrl)
+      ? formattedAudioUrl
+      : null;
 
     writeLog({
       scope: "TikTok • Carrusel",
@@ -331,8 +447,8 @@ async function processTikTokExtraction(
           title: contentTitle,
           author: authorName,
           images: formattedImages,
-          musicUrl: formattedAudioUrl,
-          audioUrl: formattedAudioUrl,
+          musicUrl: safeAudioUrl,
+          audioUrl: safeAudioUrl,
         },
       },
       { status: 200 }
@@ -342,7 +458,9 @@ async function processTikTokExtraction(
   // 2. Video
   const hdVideoUrl = formatTikWmUrl(media.hdplay || media.hd_play);
   const sdVideoUrl = formatTikWmUrl(media.play);
-  const bestVideoUrl = hdVideoUrl || sdVideoUrl;
+  const bestVideoUrl = (hdVideoUrl && isAllowedMediaHost(hdVideoUrl))
+    ? hdVideoUrl
+    : (sdVideoUrl && isAllowedMediaHost(sdVideoUrl)) ? sdVideoUrl : null;
 
   if (!bestVideoUrl) {
     writeLog({
@@ -361,6 +479,12 @@ async function processTikTokExtraction(
       { status: 404 }
     );
   }
+
+  const coverUrl = formatTikWmUrl(media.cover || media.origin_cover);
+  const safeCoverUrl = coverUrl && isAllowedMediaHost(coverUrl) ? coverUrl : null;
+  const safeAudioUrl = formattedAudioUrl && isAllowedMediaHost(formattedAudioUrl)
+    ? formattedAudioUrl
+    : null;
 
   const videoSize =
     media.hd_size || media.size || media.wm_size || null;
@@ -384,11 +508,11 @@ async function processTikTokExtraction(
         platform: "tiktok",
         title: contentTitle,
         author: authorName,
-        cover: formatTikWmUrl(media.cover || media.origin_cover),
+        cover: safeCoverUrl,
         downloadUrl: bestVideoUrl,
-        hdUrl: hdVideoUrl,
-        musicUrl: formattedAudioUrl,
-        audioUrl: formattedAudioUrl,
+        hdUrl: hdVideoUrl && isAllowedMediaHost(hdVideoUrl) ? hdVideoUrl : null,
+        musicUrl: safeAudioUrl,
+        audioUrl: safeAudioUrl,
         duration: media.duration || 0,
         videoSize,
       },
@@ -471,6 +595,19 @@ export async function POST(request: Request) {
     }
 
     const dedupeKey = parsed.cleanUrl;
+
+    // Caché corta: devolver respuesta normalizada previa si aún no expiró.
+    const cached = cacheGet(dedupeKey);
+    if (cached) {
+      writeLog({
+        scope: "TikTok",
+        level: "info",
+        message: "Respuesta servida desde caché corta",
+        meta: { url: dedupeKey },
+      });
+      return cached.clone();
+    }
+
     const existingPromise = inFlightRequests.get(dedupeKey);
 
     if (existingPromise) {
@@ -487,6 +624,12 @@ export async function POST(request: Request) {
 
     inFlightRequests.set(dedupeKey, promise);
     const response = await promise;
+
+    // Almacenar solo respuestas exitosas en caché corta.
+    if (response.ok) {
+      cacheSet(dedupeKey, response);
+    }
+
     return response.clone();
   } catch (error) {
     writeLog({

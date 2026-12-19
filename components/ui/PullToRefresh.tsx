@@ -19,7 +19,13 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const startYRef = useRef<number | null>(null);
-  const isPullingRef = useRef(false);
+  const [isPulling, setIsPulling] = useState(false);
+  // Ref mantenida en sincronía para lectura dentro del effect de tacto
+  // sin incluir 'isPulling' en las dependencias de dicho effect.
+  const isPullingEffectRef = useRef(isPulling);
+  useEffect(() => {
+    isPullingEffectRef.current = isPulling;
+  }, [isPulling]);
 
   useEffect(() => {
     const isTouchDevice =
@@ -35,7 +41,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       if (e.touches.length !== 1) return;
 
       startYRef.current = e.touches[0].clientY;
-      isPullingRef.current = false;
+      setIsPulling(false);
     };
 
     const handleTouchMove = (e: TouchEvent) => {
@@ -49,12 +55,12 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       const deltaY = currentY - startYRef.current;
 
       if (deltaY > 0 && window.scrollY <= 0) {
-        isPullingRef.current = true;
+        setIsPulling(true);
         const damped = Math.min(maxPull, deltaY * 0.55);
         setPullDistance(damped);
       } else if (deltaY < 0) {
         startYRef.current = null;
-        isPullingRef.current = false;
+        setIsPulling(false);
         setPullDistance(0);
       }
     };
@@ -62,9 +68,9 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
     const handleTouchEnd = () => {
       if (startYRef.current === null) return;
 
-      const shouldRefresh = isPullingRef.current && pullDistance >= threshold;
+      const shouldRefresh = isPullingEffectRef.current && pullDistance >= threshold;
       startYRef.current = null;
-      isPullingRef.current = false;
+      setIsPulling(false);
 
       if (shouldRefresh) {
         setIsRefreshing(true);
@@ -110,7 +116,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({
       <div
         aria-hidden="true"
         className={`lg:hidden w-full overflow-hidden flex flex-col items-center justify-center ${
-          isPullingRef.current && !isRefreshing
+          isPulling && !isRefreshing
             ? ""
             : "transition-[height] duration-200 ease-out"
         }`}
