@@ -92,8 +92,6 @@ export default function Home() {
     };
   }, []);
 
-  const apiBaseUrl = useMemo(() => "", []);
-
   const activeStatusMessages = useMemo(() => {
     const clean = extractCleanUrl(url);
     const detected = clean ? detectPlatform(clean) : null;
@@ -141,7 +139,7 @@ export default function Home() {
 
       try {
         const response = await fetch(
-          `${apiBaseUrl}/api/${validation.platform}`,
+          `/api/${validation.platform}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -245,7 +243,7 @@ export default function Home() {
         setLoading(false);
       }
     },
-    [apiBaseUrl, loading, scrollToResults, showToast, url]
+    [loading, scrollToResults, showToast, url]
   );
 
   const handlePasteClick = async () => {

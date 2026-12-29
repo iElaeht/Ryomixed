@@ -29,6 +29,7 @@ interface TikTokVideoResultProps {
 
 const DOWNLOAD_PROGRESS_DURATION_MS = 8000;
 const SIZE_HEAD_TIMEOUT_MS = 6000;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
 
 function generateRandomId(length = 7): string {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -89,6 +90,7 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
   const [imageError, setImageError] = useState(false);
 
   const resetTimerRef = useRef<number | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [prevCover, setPrevCover] = useState<string | null | undefined>(undefined);
 
   // Reset imageError when cover changes (render phase, not inside an effect)
@@ -102,6 +104,11 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
       }
+      if (downloadAbortRef.current) {
+        downloadAbortRef.current.abort();
+      }
+      setDownloading(false);
+      setDownloadProgress(0);
     };
   }, []);
 
@@ -236,7 +243,10 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
   );
 
   const handleDirectDownload = async () => {
-    if (downloading) return;
+    // Si ya hay una descarga en curso, abortarla antes de iniciar una nueva.
+    if (downloadAbortRef.current) {
+      downloadAbortRef.current.abort();
+    }
 
     if (!currentFileUrl) {
       showToast({
@@ -247,6 +257,9 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
       });
       return;
     }
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
 
     if (resetTimerRef.current !== null) {
       window.clearTimeout(resetTimerRef.current);
@@ -261,9 +274,26 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
         currentFileUrl
       )}&filename=${encodeURIComponent(estimatedFileName)}&download=1`;
 
-      const response = await fetch(proxyDownloadUrl);
-      if (!response.ok) {
-        throw new Error("No se pudo obtener el archivo desde el servidor.");
+      const downloadController = new AbortController();
+      const downloadTimeoutId = window.setTimeout(() => {
+        downloadController.abort();
+      }, DOWNLOAD_TIMEOUT_MS);
+
+      let response: Response;
+      try {
+        response = await fetch(proxyDownloadUrl, {
+          signal: AbortSignal.any([controller.signal, downloadController.signal]),
+        });
+        if (!response.ok) {
+          if (response.status === 403 || response.status === 404) {
+            throw new Error(
+              "El enlace de descarga ha expirado. Intenta buscar el video nuevamente para obtener un enlace nuevo."
+            );
+          }
+          throw new Error("No se pudo obtener el archivo desde el servidor.");
+        }
+      } finally {
+        window.clearTimeout(downloadTimeoutId);
       }
 
       const blob = await response.blob();
@@ -292,6 +322,11 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
         variant: "success",
       });
     } catch (error: unknown) {
+      // Si la descarga fue abortada (nueva descarga o desmontaje), no mostrar toast.
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+
       showToast({
         title: "Error al descargar",
         description:
@@ -301,6 +336,7 @@ export default function TikTokVideoResult({ data }: TikTokVideoResultProps) {
         variant: "error",
       });
     } finally {
+      downloadAbortRef.current = null;
       resetTimerRef.current = window.setTimeout(() => {
         setDownloading(false);
         setDownloadProgress(0);
